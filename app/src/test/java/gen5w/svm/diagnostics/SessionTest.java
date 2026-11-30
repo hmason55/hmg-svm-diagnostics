@@ -13,6 +13,7 @@ import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import org.json.JSONArray;
@@ -94,8 +95,11 @@ public class SessionTest {
         File fakeArchive = temporary.newFile();
         Files.write(fakeArchive.toPath(), "archive-body".getBytes("US-ASCII"));
         final AtomicLong time = new AtomicLong();
+        final AtomicBoolean available = new AtomicBoolean(true);
         try (final ExportServer server = new ExportServer(InetAddress.getByName("127.0.0.1"),
-                fakeArchive, new ExportServer.Clock() {
+                fakeArchive, new ExportServer.Gate() {
+                    @Override public boolean allowsExport() { return available.get(); }
+                }, new ExportServer.Clock() {
                     @Override public long now() { return time.get(); }
                 }, 15000)) {
             Thread worker = new Thread(new Runnable() {
@@ -114,6 +118,9 @@ public class SessionTest {
                 }
                 assertTrue(request(url, "POST", path).startsWith("HTTP/1.1 404"));
                 assertTrue(server.accepts(path));
+                available.set(false);
+                assertFalse(server.accepts(path));
+                available.set(true);
                 time.set(15000);
                 assertFalse(server.accepts(path));
             } finally {
@@ -121,6 +128,49 @@ public class SessionTest {
                 worker.join(3000);
                 assertFalse(worker.isAlive());
             }
+        }
+    }
+
+    @Test public void exportListenerStopsWhenGateCloses() throws Exception {
+        File archive = temporary.newFile();
+        final AtomicBoolean available = new AtomicBoolean(true);
+        try (final ExportServer server = new ExportServer(InetAddress.getByName("127.0.0.1"),
+                archive, new ExportServer.Gate() {
+                    @Override public boolean allowsExport() { return available.get(); }
+                }, new ExportServer.Clock() {
+                    @Override public long now() { return System.nanoTime() / 1000000L; }
+                }, 15000)) {
+            Thread worker = new Thread(new Runnable() {
+                @Override public void run() { server.serve(); }
+            });
+            worker.setDaemon(true);
+            worker.start();
+            URL url = new URL(server.url());
+            assertTrue(request(url, "GET", url.getPath()).startsWith("HTTP/1.1 200"));
+            available.set(false);
+            worker.join(3000);
+            assertFalse("Loss of Park must close the listener", worker.isAlive());
+            try {
+                request(url, "GET", url.getPath());
+                fail("The expired listener must refuse connections");
+            } catch (java.net.ConnectException expected) {
+                assertTrue(archive.isFile());
+            }
+        }
+    }
+
+    @Test public void exportBindFailureLeavesArchiveIntact() throws Exception {
+        File archive = temporary.newFile();
+        Files.write(archive.toPath(), new byte[]{42});
+        try {
+            new ExportServer(InetAddress.getByName("192.0.2.1"), archive, new ExportServer.Gate() {
+                @Override public boolean allowsExport() { return true; }
+            }, new ExportServer.Clock() {
+                @Override public long now() { return 0; }
+            }, 15000).close();
+            fail("Expected the non-local address to be rejected");
+        } catch (IOException expected) {
+            assertArrayEquals(new byte[]{42}, Files.readAllBytes(archive.toPath()));
         }
     }
 }

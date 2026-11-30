@@ -1,14 +1,58 @@
-# Publish an experimental release
+# Private builds and installation
 
-The trusted validator now honors `package-version` as the release version. Keep NEMESIS descriptor format `version=1.1` and package release `package-version=0.1.0` distinct. The vehicle needs a Package Manager build that includes the same downloader fix. [Package Manager PR #59](https://github.com/hmason55/nemesis-package-manager/pull/59).
+The native mod is `svm-diagnostics`. Its APK package stays `gen5w.svm.diagnostics`. Keep `VERSION`, `svm-diagnostics/mod.json` and the Gradle APK version aligned. If publication is separately authorized, use the matching `v<VERSION>` tag. Historical NEMESIS releases retain their existing assets and identities.
 
-Use a public GitHub source repository with the Cloud Registry GitHub App installed for that repository. The Android package remains `gen5w.svm.diagnostics` even if the GitHub repository name differs.
+## Local build and signing
 
-1. Configure repository Actions secrets `SVM_KEYSTORE_BASE64`, `SVM_STORE_PASSWORD`, `SVM_KEY_ALIAS` and `SVM_KEY_PASSWORD`. The base64 value is a persistent signing keystore. Keep a backup outside the repository so updates can use the same certificate.
-2. Verify CI on `main`. Dispatch **Publish experimental SVM diagnostics** from `main` with `0.1.0`, matching `VERSION`. The workflow tests, signs, validates and stages the exact ZIP and `SHA256SUMS` before publishing the GitHub prerelease. It rejects any existing published version or version tag pointing to a different commit.
-3. Sign in to [Cloud Registry Publish](https://hmason55.github.io/nemesis-package-manager/#publish), connect the repository, and register its exact owner/name. Select the published GitHub release and the `gen5w-svm-diagnostics-0.1.0.zip` asset from the release.
-4. Declare ID `gen5w.svm.diagnostics`, version `0.1.0` and name **SVM Diagnostics (experimental)**. Target the US 2023 Hyundai IONIQ 5 Limited RWD, Gen5W, with SVM. Record exact firmware as unknown until verified and leave support unverified. Firmware `260507` is a Package Manager test result.
-5. Acknowledge redistribution permissions under AGPL-3.0 and submit the exact asset for trusted validation. Confirm it reaches **Published**. If the interface omits prereleases or the trusted validator rejects the submission, record the actual behavior before changing release policy or artifact bytes.
-6. While parked, open Cloud Registry in the head-unit Package Manager, verify the package ID and SHA-256, and confirm a normal NEMESIS installation without USB. Use the [vehicle test procedure](VEHICLE-TEST.md).
+Run the [build checks](../README.md#build-and-verify) first. The following commands use a POSIX shell and work with an off-repository signing directory. On PowerShell, set the same environment variables using `$env:` and use the path printed by `python tools/fetch_hmgapi_sdk.py` for the SDK directory.
 
-Published versions are immutable. Changes require a new version in `VERSION` with a new tag and artifact. The [Registry guide](https://github.com/hmason55/nemesis-package-manager/blob/main/docs/REGISTRY-GUIDE.md) describes the current publisher interface.
+Create the HMG-API author key and Android keystore once. If you already have the Android signing key for this app, reuse it when preserving an installed APK and its data. Back up the keystore, author key and author public key privately. Skip key generation on subsequent builds.
+
+```sh
+sdk=$(python -c 'from tools.fetch_hmgapi_sdk import sdk_path; print(sdk_path())')
+keys="$HOME/.local/share/svm-diagnostics-keys"
+umask 077
+mkdir -p "$keys"
+java -cp "$sdk/lib/hmgapi-engine.jar" hmgapi.engine.Signing keygen "$keys/author.key"
+keytool -genkeypair -storetype JKS -keystore "$keys/svm.jks" -alias svm \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=SVM Diagnostics'
+```
+
+Load `SVM_STORE_PASSWORD` and `SVM_KEY_PASSWORD` from your credential store into the build environment before running Gradle. Keep shell tracing off and credentials outside the repository.
+
+```sh
+export SVM_KEYSTORE="$keys/svm.jks" SVM_KEY_ALIAS=svm
+gradle --no-daemon :app:assembleRelease
+python -m tools.build_package app/build/outputs/apk/release/app-release.apk \
+  --release --key "$keys/author.key"
+```
+
+The builder checks the Android package, launcher, version, min and target API, ABI neutrality and KitKat v1 APK signature. On Linux, the builder packages the mod using the pinned SDK’s `mkmodpkg.sh`. On Windows, it assembles the same member layout using the SDK’s Java signer. Both paths verify the signed payload. The outputs are `dist/svm-diagnostics-<VERSION>.zip` and `dist/SHA256SUMS`. Add `--host-test` on Linux to exercise SDK install, plan and removal against a temporary head-unit directory. The host test uses the SDK engine and runs no Android Package Manager. The SDK 1.1.0 Windows host engine can fail during removal when replacing an existing generated state file.
+
+On a private repository, **Build signed HMG-API test artifact** can be dispatched on `main`. Store Base64-encoded copies of the persistent key files in `SVM_KEYSTORE_B64`, `SVM_AUTHOR_KEY_B64` and `SVM_AUTHOR_PUBLIC_KEY_B64`. Set `SVM_STORE_PASSWORD`, `SVM_KEY_ALIAS` and `SVM_KEY_PASSWORD` as repository secrets. Download the ZIP and checksum from the run artifact. Regular CI uses a throwaway author key and a debug APK for validation. It runs the pinned SDK checks directly because the upstream reusable workflow also emits a NEMESIS wrapper.
+
+## USB install or update
+
+1. Confirm the target firmware, standalone HMG-API installation and recovery path through the [vehicle validation prerequisites](VEHICLE-TEST.md). Verify the ZIP against `SHA256SUMS`.
+2. Copy the intact signed ZIP into `HMGAPI/updates/` on the USB stick. Open HMG-API and select **Check USB updates**.
+3. Select the mod. Review the untrusted-author warning and verify it is the expected signing identity. Stop if HMG-API reports a compatibility mismatch.
+4. Review **Apply changes**. Expect the diagnostic APK and launcher entry. Apply while parked and restart only if requested. A catalogue entry is unnecessary.
+
+Same-key updates follow the same steps. Use the previous HMG-API author key and Android signing certificate and raise the version for each update. Export completed sessions before removing a prior package or changing signing identity. If a historical NEMESIS package for the same APK is still installed, record its identity and back up its sessions before migrating ownership.
+
+## Optional ADB install and debugging
+
+Use this only with ADB already enabled and supported on the verified, parked unit.
+
+```sh
+adb push dist/svm-diagnostics-0.2.0.zip /data/local/tmp/
+adb shell hmgapid engine install /data/local/tmp/svm-diagnostics-0.2.0.zip
+adb shell hmgapid engine plan
+```
+
+After reviewing an acceptable plan, run `adb shell hmgapid engine apply`. Use `adb logcat -d -s SvmDiagnostics:I` for app lifecycle and completion messages. Use **View Summary**, **Photo View** or **Export Session** for the filtered records. Avoid sharing full device buffers or unrelated logs.
+
+Disable the mod with its switch in HMG-API and apply the change. To remove it, export any needed sessions first, then use **Remove** and **Apply changes**. Over supported ADB, use `adb shell hmgapid engine remove svm-diagnostics`, review `adb shell hmgapid engine plan`, then apply. Removing the APK can remove its internal sessions.
+
+- [HMG-API mod installation and same-key updates](https://github.com/Open-HMG/HMG-API/blob/v1.1.0/wiki/Installing-and-removing-mods.md)
+- [Pinned SDK and mod manifest reference](https://github.com/Open-HMG/HMG-API/blob/v1.1.0/docs/mod-reference.md)

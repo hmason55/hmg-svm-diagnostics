@@ -6,4 +6,4 @@ This project is an observational Android API 19 diagnostic for Gen5W. The target
 
 Run collectors under the app UID. Only add passive observers backed by documentation and parked noninterference testing. Keep camera opens, live buffers, vehicle commands, speed and gear overrides, factory hooks, service restarts, and privilege escalation out of the application. Treat device nodes, services, log events and frame evidence as separate observations. Store only filtered data in app-owned internal storage.
 
-Keep the APK and NEMESIS package identity stable. Match the GitHub release tag, VERSION, APK version and manifest. Run Gradle checks and the Python package tests before submitting changes. Experimental publication requires explicit dispatch on main. Keep signing credentials outside the repository and APK.
+Keep the APK and HMG-API mod identities stable and preserve the historical NEMESIS releases. Match the GitHub release tag, VERSION, APK version and mod manifest. Run Gradle checks and the Python package tests before submitting changes. Experimental publication requires explicit dispatch on main. Keep signing credentials outside the repository and APK.

@@ -4,4 +4,9 @@ local.properties
 dist/
 *.jks
 *.keystore
+*.p12
+*.dpapi
+*.key
+.hmgapi-sdk/
+.codex-attachments/
 __pycache__/

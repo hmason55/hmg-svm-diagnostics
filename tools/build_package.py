@@ -1,7 +1,7 @@
-"""Build and inspect the direct NEMESIS installer for an Android API 19 APK."""
+"""Build and verify a native HMG-API package for an Android API 19 APK."""
 
 import argparse
-import configparser
+import json
 import hashlib
 import os
 from pathlib import Path
@@ -11,10 +11,11 @@ import subprocess
 import tempfile
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from tools.fetch_hmgapi_sdk import ROOT, pin, sdk_path
+
+MOD_ID = "svm-diagnostics"
 PACKAGE_ID = "gen5w.svm.diagnostics"
-APK_MEMBER = "app/SvmDiagnostics.apk"
-COMPONENT = PACKAGE_ID + "/.MainActivity"
+APK_MEMBER = "SvmDiagnostics.apk"
 VERSION_PATTERN = r"(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){2}"
 
 
@@ -25,43 +26,37 @@ def artifact_version():
     return version
 
 
-def manifest(version):
-    return (ROOT / "packaging/NEMESIS.data.in").read_text(encoding="utf-8").replace(
-        "@VERSION@", version
-    )
+def manifest():
+    return (ROOT / MOD_ID / "mod.json").read_text(encoding="utf-8")
 
 
 def check_manifest(text, version):
-    cfg = configparser.ConfigParser(interpolation=None)
-    cfg.read_string(text)
-    if set(cfg.sections()) != {"nemesis", "app.0"} or cfg.defaults():
-        raise ValueError("Expected a manifest with a single Android app and no hooks")
-    package = cfg["nemesis"]
-    app = cfg["app.0"]
+    data = json.loads(text)
     if (
-        set(package) != {"version", "id", "name", "package-version", "short-desc", "detailed-desc"}
-        or package.get("version") != "1.1"
-        or package.get("id") != PACKAGE_ID
-        or package.get("package-version") != version
+        set(data) != {"id", "name", "version", "hmgapi", "authors", "license", "repo",
+                      "description", "apps", "provides"}
+        or data["id"] != MOD_ID
         or not re.fullmatch(VERSION_PATTERN, version)
-        or len(package.get("short-desc", "")) > 64
-        or len(package.get("detailed-desc", "")) > 256
+        or data["version"] != version
+        or data["hmgapi"] != ">=" + pin()["version"]
+        or not data["authors"]
+        or data["license"] != "AGPL-3.0-only"
+        or data["repo"] != "https://github.com/hmason55/hmg-svm-diagnostics"
+        or data["apps"] != [{"apk": APK_MEMBER, "package": PACKAGE_ID}]
+        or data["provides"] != {"launcher": [{"package": PACKAGE_ID, "class": ".MainActivity"}]}
     ):
-        raise ValueError("Invalid package descriptor, identity, version or metadata")
-    if dict(app) != {
-        "kind": "apk", "path": APK_MEMBER, "package": PACKAGE_ID, "component": COMPONENT
-    }:
-        raise ValueError("Invalid Android app declaration")
-
+        raise ValueError("Unexpected mod identity, version, launcher or capabilities")
 
 def run_sdk(tool, *arguments):
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         raise ValueError("Set ANDROID_HOME to an Android SDK with Build Tools 35.0.0")
     root = Path(sdk) / "build-tools" / "35.0.0"
-    suffix = {"aapt": ".exe", "apksigner": ".bat"}[tool] if os.name == "nt" else ""
+    suffix = ".exe" if os.name == "nt" else ""
+    command = (["java", "-jar", str(root / "lib/apksigner.jar")] if tool == "apksigner"
+               else [str(root / (tool + suffix))])
     return subprocess.run(
-        [str(root / (tool + suffix)), *map(str, arguments)],
+        [*command, *map(str, arguments)],
         capture_output=True, text=True, check=True,
     ).stdout
 
@@ -75,6 +70,9 @@ def verify_apk(apk, version, release):
             raise ValueError("The API 19 installer must be ABI-neutral (no native libraries)")
         if archive.testzip() is not None:
             raise ValueError("APK CRC check failed")
+        if any(b"Lhmgapi/client/HmgApi;\0" in archive.read(name)
+                   for name in names if re.fullmatch(r"classes\d*\.dex", name)):
+            raise ValueError("Vehicle polling is deferred. The APK must exclude the HMG-API client")
     metadata = run_sdk("aapt", "dump", "badging", apk)
     version_code = sum(int(part) * 1000 ** (2 - index)
                        for index, part in enumerate(version.split(".")))
@@ -91,32 +89,96 @@ def verify_apk(apk, version, release):
         raise ValueError("KitKat requires an API 19-compatible v1 APK signature")
 
 
+PACKAGE_MEMBERS = {"mod.json", APK_MEMBER, "META-HMGAPI/manifest.json", "META-HMGAPI/signature"}
+
+
 def check_archive(path, version):
     with zipfile.ZipFile(path) as archive:
-        if sorted(archive.namelist()) != sorted(["NEMESIS.data", APK_MEMBER]):
-            raise ValueError("Unexpected, duplicate or missing installer member")
+        if sorted(archive.namelist()) != sorted(PACKAGE_MEMBERS):
+            raise ValueError("Unexpected, duplicate or missing mod member")
         if archive.testzip() is not None:
-            raise ValueError("Installer CRC check failed")
-        check_manifest(archive.read("NEMESIS.data").decode("utf-8"), version)
+            raise ValueError("Mod package CRC check failed")
+        check_manifest(archive.read("mod.json").decode("utf-8"), version)
 
 
-def build(apk, output, release=False):
+def run_hmgapi(entry, *args, env=None):
+    jar = sdk_path() / "lib/hmgapi-engine.jar"
+    if not jar.is_file():
+        raise ValueError("Run python tools/fetch_hmgapi_sdk.py before packaging")
+    return subprocess.run(
+        ["java", "-cp", str(jar), "hmgapi.engine." + entry, *map(str, args)],
+        env=env, capture_output=True, text=True, check=True,
+    ).stdout
+
+
+def make_archive(payload, key, stage, name):
+    if os.name != "nt":
+        sdk_tool = sdk_path() / "bin/mkmodpkg.sh"
+        env = dict(os.environ, OUT=str(stage.resolve() / "sdk-output"))
+        subprocess.run(
+            ["sh", str(sdk_tool), str(payload.resolve()), str(key)],
+            env=env, capture_output=True, text=True, check=True,
+        )
+        return Path(env["OUT"]) / "packages" / name
+
+    # The SDK shell packager requires Unix zip and touch. Use its signer on Windows.
+    run_hmgapi("Signing", "sign", payload, key)
+    archive_path = stage / name
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for member in sorted(PACKAGE_MEMBERS):
+            entry = zipfile.ZipInfo(member, (2026, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            with (payload / member).open("rb") as source, archive.open(entry, "w") as dest:
+                shutil.copyfileobj(source, dest)
+    return archive_path
+
+
+def host_test(archive, root):
+    root.mkdir()
+    env = dict(os.environ, HMGAPI_ROOT=str(root), HMGAPI_HOST="1")
+    # Host mode has no device or Package Manager. Exercise the signed ZIP and engine state.
+    mod_dir = root / "data/hmgapi/mods" / MOD_ID
+
+    def engine(*args):
+        result = run_hmgapi("Engine", *args, env=env)
+        print(result.strip())
+        return result
+
+    engine("install", archive)
+    if not (mod_dir / "mod.json").is_file():
+        raise ValueError("Engine did not stage the installed mod")
+    plan = engine("plan")
+    if f"{PACKAGE_ID} ({APK_MEMBER}) [{MOD_ID}]" not in plan:
+        raise ValueError("Engine plan is missing the expected app")
+    engine("remove", MOD_ID)
+    if mod_dir.exists() or f"[{MOD_ID}]" in engine("plan"):
+        raise ValueError("Engine retained the mod after removal")
+
+
+def build(apk, output, key, release=False, test_host=False):
     version = artifact_version()
+    descriptor = manifest()
+    check_manifest(descriptor, version)
+    key = key.resolve(strict=True)
+    if key.is_relative_to(ROOT):
+        raise ValueError("Keep the HMG-API author key outside the repository")
     verify_apk(apk, version, release)
     output.mkdir(parents=True, exist_ok=True)
-    name = f"gen5w-svm-diagnostics-{version}.zip"
+    name = f"{MOD_ID}-{version}.zip"
     with tempfile.TemporaryDirectory(dir=output) as staging:
         stage = Path(staging)
-        archive_path = stage / name
-        with zipfile.ZipFile(archive_path, "w") as archive:
-            descriptor = zipfile.ZipInfo("NEMESIS.data")
-            descriptor.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(descriptor, manifest(version))
-            application = zipfile.ZipInfo(APK_MEMBER)
-            application.compress_type = zipfile.ZIP_DEFLATED
-            with apk.open("rb") as source, archive.open(application, "w") as destination:
-                shutil.copyfileobj(source, destination)
+        payload = stage / MOD_ID
+        payload.mkdir()
+        (payload / "mod.json").write_text(descriptor, encoding="utf-8")
+        shutil.copyfile(apk, payload / APK_MEMBER)
+        archive_path = make_archive(payload, key, stage, name)
         check_archive(archive_path, version)
+        unpacked = stage / "verify"
+        with zipfile.ZipFile(archive_path) as archive:
+            archive.extractall(unpacked)
+        print(run_hmgapi("Signing", "verify", unpacked).strip())
+        if test_host:
+            host_test(archive_path.resolve(), (stage / "head-unit").resolve())
         with archive_path.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         sums = stage / "SHA256SUMS"
@@ -129,13 +191,16 @@ def build(apk, output, release=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
+    parser.add_argument("--key", type=Path, required=True, help="external HMG-API author key")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--release", action="store_true")
+    parser.add_argument("--host-test", action="store_true")
     args = parser.parse_args()
     try:
-        print(build(args.apk.resolve(), args.out, args.release))
+        print(build(args.apk.resolve(), args.out, args.key, args.release, args.host_test))
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
-        parser.exit(1, f"Installer validation failed: {getattr(error, 'stderr', None) or error}\n")
+        detail = getattr(error, "stderr", None) or getattr(error, "stdout", None) or error
+        parser.exit(1, f"Mod validation failed: {detail}\n")
 
 
 if __name__ == "__main__":

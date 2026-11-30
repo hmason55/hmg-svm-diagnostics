@@ -27,11 +27,17 @@ jobs:
         with:
           python-version: '3.12'
       - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Validate pinned HMG-API SDK and manifest
+        run: |
+          sdk=$(python tools/fetch_hmgapi_sdk.py)
+          python "$sdk/bin/check-points.py" svm-diagnostics
+          sh "$sdk/bin/check-scripts.sh" svm-diagnostics
       - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - run: python -m unittest discover -s tests -v
-      - run: python tools/build_package.py app/build/outputs/apk/debug/app-debug.apk
-      - uses: actions/upload-artifact@v6
-        with:
-          name: svm-diagnostics-development
-          path: dist/*
-          if-no-files-found: error
+      - name: Test native package on the host
+        run: |
+          sdk=".hmgapi-sdk/$(python -c 'from tools.fetch_hmgapi_sdk import pin; print(pin()["sha256"])')"
+          key="$RUNNER_TEMP/svm-ci-author.key"
+          umask 077
+          java -cp "$sdk/lib/hmgapi-engine.jar" hmgapi.engine.Signing keygen "$key"
+          python -m tools.build_package app/build/outputs/apk/debug/app-debug.apk --key "$key" --host-test

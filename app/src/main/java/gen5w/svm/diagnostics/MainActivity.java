@@ -147,16 +147,16 @@ public final class MainActivity extends Activity {
         startService(intent);
     }
 
-    @Override protected void onStart() {
-        super.onStart();
+    @Override protected void onResume() {
+        super.onResume();
         refresh.run();
     }
 
-    @Override protected void onStop() {
+    @Override protected void onPause() {
         ui.removeCallbacks(refresh);
         if (exportDialog != null) exportDialog.dismiss();
         if (photoDialog != null) photoDialog.dismiss();
-        super.onStop();
+        super.onPause();
     }
 
     private void updateDashboard() {
@@ -348,6 +348,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openExport(final SessionFiles files, final InetAddress address) {
+        if (SessionService.busy || exportDialog != null) return;
         final TextView contents = new TextView(this);
         contents.setPadding(24, 20, 24, 20);
         contents.setTextSize(17);
@@ -396,7 +397,9 @@ public final class MainActivity extends Activity {
                 files.zip(archive);
                 synchronized (this) {
                     if (closed) return;
-                    server = new ExportServer(address, archive, new ExportServer.Clock() {
+                    server = new ExportServer(address, archive, new ExportServer.Gate() {
+                        @Override public boolean allowsExport() { return !closed; }
+                    }, new ExportServer.Clock() {
                         @Override public long now() { return SystemClock.elapsedRealtime(); }
                     }, ExportServer.LIFETIME_MS);
                 }
