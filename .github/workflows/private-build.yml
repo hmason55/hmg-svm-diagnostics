@@ -1,0 +1,54 @@
+name: Build signed HMG-API test artifact
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-test-build:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - run: python tools/fetch_hmgapi_sdk.py
+      - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug
+      - run: python -m unittest discover -s tests -v
+      - name: Sign APK and mod
+        env:
+          SVM_KEYSTORE_B64: ${{ secrets.SVM_KEYSTORE_B64 }}
+          SVM_STORE_PASSWORD: ${{ secrets.SVM_STORE_PASSWORD }}
+          SVM_KEY_ALIAS: ${{ secrets.SVM_KEY_ALIAS }}
+          SVM_KEY_PASSWORD: ${{ secrets.SVM_KEY_PASSWORD }}
+          SVM_AUTHOR_KEY_B64: ${{ secrets.SVM_AUTHOR_KEY_B64 }}
+          SVM_AUTHOR_PUBLIC_KEY_B64: ${{ secrets.SVM_AUTHOR_PUBLIC_KEY_B64 }}
+        run: |
+          umask 077
+          keys=$(mktemp -d "$RUNNER_TEMP/svm-keys.XXXXXX")
+          trap 'rm -rf "$keys"' EXIT
+          export SVM_KEYSTORE="$keys/svm.jks"
+          printf '%s' "${SVM_KEYSTORE_B64:?Missing APK keystore}" | base64 -d > "$SVM_KEYSTORE"
+          printf '%s' "${SVM_AUTHOR_KEY_B64:?Missing author key}" | base64 -d > "$keys/author.key"
+          printf '%s' "${SVM_AUTHOR_PUBLIC_KEY_B64:?Missing author public key}" | base64 -d > "$keys/author.key.pub"
+          unset SVM_KEYSTORE_B64 SVM_AUTHOR_KEY_B64 SVM_AUTHOR_PUBLIC_KEY_B64
+          gradle --no-daemon :app:assembleRelease
+          python -m tools.build_package app/build/outputs/apk/release/app-release.apk --release --key "$keys/author.key" --host-test
+      - uses: actions/upload-artifact@v6
+        with:
+          name: svm-diagnostics-signed-test
+          path: |
+            dist/svm-diagnostics-*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

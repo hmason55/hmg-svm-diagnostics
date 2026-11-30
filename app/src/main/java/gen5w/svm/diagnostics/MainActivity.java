@@ -40,8 +40,13 @@ public final class MainActivity extends Activity {
     private Button stop;
     private Button export;
     private Button delete;
+    private Button summary;
+    private Button photo;
+    private AlertDialog controlsDialog;
     private AlertDialog exportDialog;
     private FeedbackDialog photoDialog;
+    private Thread parkWorker;
+    private volatile VehicleReadings parkReading;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             updateDashboard();
@@ -67,7 +72,7 @@ public final class MainActivity extends Activity {
         guidance.setText("Experimental · Configure and use controls while parked.");
         guidance.setTextSize(16);
         panel.addView(guidance);
-        Button photo = new Button(this);
+        photo = new Button(this);
         photo.setText("Photo View");
         photo.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) { choosePhotoView(); }
@@ -90,13 +95,13 @@ public final class MainActivity extends Activity {
         });
         start = button(actions, "Start Session", new Runnable() {
             @Override public void run() {
-                new AlertDialog.Builder(MainActivity.this).setTitle("Start diagnostic session")
-                        .setMessage("Confirm you’re parked. Sampling runs every 2 seconds for up to 15 minutes.")
+                showControls(new AlertDialog.Builder(MainActivity.this).setTitle("Start diagnostic session")
+                        .setMessage("Start while parked. Sampling continues in the background, including while driving, every 2 seconds for up to 15 minutes.")
                         .setNegativeButton("Cancel", null).setPositiveButton("Start", new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface dialog, int which) {
                                 request(SessionService.START);
                             }
-                        }).show();
+                        }));
             }
         });
         stop = button(actions, "Stop Session", new Runnable() {
@@ -105,7 +110,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout sessions = new LinearLayout(this);
         panel.addView(sessions);
-        button(sessions, "View Summary", new Runnable() {
+        summary = button(sessions, "View Summary", new Runnable() {
             @Override public void run() { chooseSession("View summary", false, 0); }
         });
         export = button(sessions, "Export Session", new Runnable() {
@@ -135,6 +140,7 @@ public final class MainActivity extends Activity {
     }
 
     private void request(String action) {
+        if (!parked()) return;
         getPreferences(0).edit().putBoolean(SessionService.SYSTEM, system.isChecked())
                 .putBoolean(SessionService.INTERFACES, interfaces.isChecked())
                 .putBoolean(SessionService.SERVICES, services.isChecked())
@@ -147,16 +153,74 @@ public final class MainActivity extends Activity {
         startService(intent);
     }
 
-    @Override protected void onStart() {
-        super.onStart();
+    @Override protected void onResume() {
+        super.onResume();
+        parkWorker = new Thread(new Runnable() {
+            @Override public void run() {
+                final Thread owner = Thread.currentThread();
+                while (!owner.isInterrupted()) {
+                    final VehicleReadings reading = VehicleReadings.read(false);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (parkWorker == owner) {
+                                parkReading = reading;
+                                updateParkControls();
+                            }
+                        }
+                    });
+                    try {
+                        Thread.sleep(750);
+                    } catch (InterruptedException stopped) {
+                        return;
+                    }
+                }
+            }
+        }, "park-check");
+        parkWorker.start();
         refresh.run();
     }
 
-    @Override protected void onStop() {
+    @Override protected void onPause() {
+        if (parkWorker != null) parkWorker.interrupt();
+        parkWorker = null;
+        parkReading = null;
         ui.removeCallbacks(refresh);
+        closeDialogs();
+        super.onPause();
+    }
+
+    private boolean parked() {
+        VehicleReadings reading = parkReading;
+        return reading != null && reading.parked(SystemClock.elapsedRealtime());
+    }
+
+    private void closeDialogs() {
+        if (controlsDialog != null) controlsDialog.dismiss();
         if (exportDialog != null) exportDialog.dismiss();
         if (photoDialog != null) photoDialog.dismiss();
-        super.onStop();
+    }
+
+    private void showControls(AlertDialog.Builder builder) {
+        if (!parked()) return;
+        if (controlsDialog != null) controlsDialog.dismiss();
+        controlsDialog = builder.show();
+    }
+
+    private void updateParkControls() {
+        boolean allowed = parked();
+        if (!allowed) closeDialogs();
+        boolean idle = allowed && !SessionService.busy && exportDialog == null;
+        start.setEnabled(idle);
+        scan.setEnabled(idle);
+        stop.setEnabled(allowed && SessionService.busy);
+        system.setEnabled(idle);
+        interfaces.setEnabled(idle);
+        services.setEnabled(idle);
+        logs.setEnabled(idle);
+        export.setEnabled(idle);
+        delete.setEnabled(idle);
+        summary.setEnabled(allowed);
+        photo.setEnabled(allowed);
     }
 
     private void updateDashboard() {
@@ -177,6 +241,7 @@ public final class MainActivity extends Activity {
                 + "  ·  " + Build.CPU_ABI
                 + "\nAvailable internal storage  " + String.format(Locale.US, "%.1f MB",
                         getFilesDir().getUsableSpace() / 1000000.0)
+                + "\nParked controls  " + (parked() ? "Available" : "Waiting for HMG-API to confirm Park")
                 + "\n\nSession  " + SessionService.state
                 + (busy && begin != 0 ? "\nElapsed  " + seconds + " s" : "")
                 + "\nSamples collected  " + SessionService.sampleCount
@@ -187,18 +252,11 @@ public final class MainActivity extends Activity {
                         : !inventory.optBoolean("serviceDiscoveryEnabled") ? "Disabled" : Observations.list(foundServices))
                 + "\nSVM pipeline  Unknown  ·  frame observer unsupported"
                 + "\nFront  Unknown  ·  Rear  Unknown  ·  Left  Unknown  ·  Right  Unknown");
-        start.setEnabled(!busy);
-        scan.setEnabled(!busy);
-        system.setEnabled(!busy);
-        interfaces.setEnabled(!busy);
-        services.setEnabled(!busy);
-        logs.setEnabled(!busy);
-        stop.setEnabled(busy && begin != 0);
-        export.setEnabled(!busy && exportDialog == null);
-        delete.setEnabled(!busy && exportDialog == null);
+        updateParkControls();
     }
 
     private void chooseSession(String title, boolean completedOnly, final int operation) {
+        if (!parked()) return;
         final List<SessionFiles> matching = new ArrayList<SessionFiles>();
         List<String> labels = new ArrayList<String>();
         for (SessionFiles files : SessionFiles.list(SessionService.root(this))) {
@@ -212,16 +270,17 @@ public final class MainActivity extends Activity {
             message(completedOnly ? "No completed sessions available" : "No saved sessions available");
             return;
         }
-        new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Cancel", null)
+        showControls(new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Cancel", null)
                 .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
+                        if (!parked()) return;
                         SessionFiles files = matching.get(which);
                         if (operation == 0) view(files);
                         else if (operation == 1) chooseAddress(files);
                         else if (operation == 2) confirmDelete(files);
                         else photoView(files);
                     }
-                }).show();
+                }));
     }
 
     private void view(SessionFiles files) {
@@ -235,21 +294,22 @@ public final class MainActivity extends Activity {
                     + "\nLast sample elapsed: " + (last == null ? "Unknown" : last.optLong("elapsedMs") + " ms")
                     + "\nCamera and speed evidence: Unknown";
         }
-        new AlertDialog.Builder(this).setTitle("Session summary").setMessage(text)
-                .setPositiveButton("Close", null).show();
+        showControls(new AlertDialog.Builder(this).setTitle("Session summary").setMessage(text)
+                .setPositiveButton("Close", null));
     }
 
     private void choosePhotoView() {
-        new AlertDialog.Builder(this).setTitle("Photo view")
+        showControls(new AlertDialog.Builder(this).setTitle("Photo view")
                 .setItems(new String[]{"Current feedback", "Saved session"}, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) photoView(null);
                         else chooseSession("Choose a session to photograph", false, 3);
                     }
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton("Cancel", null));
     }
 
     private void photoView(SessionFiles files) {
+        if (!parked()) return;
         JSONObject summary = null;
         JSONObject sample = SessionService.latestSample;
         JSONObject inventory = SessionService.inventory;
@@ -304,13 +364,13 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmDelete(final SessionFiles files) {
-        new AlertDialog.Builder(this).setTitle("Delete session?")
+        showControls(new AlertDialog.Builder(this).setTitle("Delete session?")
                 .setMessage(files.id).setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
-                        message(files.delete() ? "Session deleted" : "Unable to delete session");
+                        if (parked()) message(files.delete() ? "Session deleted" : "Unable to delete session");
                     }
-                }).show();
+                }));
     }
 
     private void chooseAddress(final SessionFiles files) {
@@ -338,16 +398,17 @@ public final class MainActivity extends Activity {
             message("No local IPv4 address available. The session is saved.");
             return;
         }
-        new AlertDialog.Builder(this).setTitle("Select a local network address")
+        showControls(new AlertDialog.Builder(this).setTitle("Select a local network address")
                 .setNegativeButton("Cancel", null)
                 .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         openExport(files, addresses.get(which));
                     }
-                }).show();
+                }));
     }
 
     private void openExport(final SessionFiles files, final InetAddress address) {
+        if (!parked() || SessionService.busy || exportDialog != null) return;
         final TextView contents = new TextView(this);
         contents.setPadding(24, 20, 24, 20);
         contents.setTextSize(17);
@@ -394,9 +455,17 @@ public final class MainActivity extends Activity {
                 }
                 archive = File.createTempFile("svm-export-", ".zip", getCacheDir());
                 files.zip(archive);
+                if (closed) return;
+                VehicleReadings reading = VehicleReadings.read(false);
+                if (!reading.parked(SystemClock.elapsedRealtime()) || !parked()) {
+                    show("Parked state could not be confirmed. The session is saved.");
+                    return;
+                }
                 synchronized (this) {
-                    if (closed) return;
-                    server = new ExportServer(address, archive, new ExportServer.Clock() {
+                    if (closed || !parked()) return;
+                    server = new ExportServer(address, archive, new ExportServer.Gate() {
+                        @Override public boolean allowsExport() { return !closed && parked(); }
+                    }, new ExportServer.Clock() {
                         @Override public long now() { return SystemClock.elapsedRealtime(); }
                     }, ExportServer.LIFETIME_MS);
                 }

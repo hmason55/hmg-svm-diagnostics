@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.os.Debug;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -26,6 +27,7 @@ public final class SessionService extends Service {
     static final String INTERFACES = "interfaces";
     static final String SERVICES = "services";
     static final String LOGS = "logs";
+    private static final String TAG = "SvmDiagnostics";
     static volatile JSONObject inventory;
     static volatile JSONObject latestSample;
     static volatile long wallStartMs;
@@ -83,13 +85,18 @@ public final class SessionService extends Service {
         worker = new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    if (collect) runSession(system, interfaces, services, logs);
+                    VehicleReadings park = VehicleReadings.read(false);
+                    if (cancel || destroyed || !park.parked(SystemClock.elapsedRealtime())) {
+                        state = "Parked state could not be confirmed";
+                        Log.i(TAG, "Diagnostic start declined before scan");
+                    } else if (collect) runSession(system, interfaces, services, logs);
                     else {
                         inventory = scan(system, interfaces, services);
                         state = cancel ? "Scan cancelled" : "Scan complete";
                     }
                 } catch (Exception e) {
                     state = collect ? "Session interrupted — partial records retained" : "Scan failed";
+                    Log.w(TAG, collect ? "Session interrupted" : "Scan failed");
                 } finally {
                     finishWork();
                 }
@@ -127,11 +134,13 @@ public final class SessionService extends Service {
         long cpuStart = Debug.threadCpuTimeNanos();
         SessionFiles files = SessionFiles.create(root(this), wallStarted);
         sessionId = files.id;
+        Log.i(TAG, "Diagnostic session started");
         files.atomic("metadata.json", json("schema", 1, "sessionId", sessionId, "wallStartMs", wallStarted,
                 "bootElapsedStartMs", started, "sampleIntervalMs", SessionPolicy.INTERVAL_MS,
                 "durationLimitMs", SessionPolicy.DURATION_MS, "storageLimitBytes", SessionPolicy.MAX_BYTES,
                 "systemEnabled", system, "interfacesEnabled", interfaces, "serviceDiscoveryEnabled", services,
-                "cameraLogEnabled", logs, "speedSource", "unknown").toString());
+                "cameraLogEnabled", logs, "speedSource", "unknown",
+                "vehicleTelemetry", "hmgapi").toString());
 
         CameraEvents events = new CameraEvents();
         SessionReport report = new SessionReport();
@@ -145,7 +154,6 @@ public final class SessionService extends Service {
             JSONArray errors = snapshot.optJSONArray("problems");
             if (errors == null) errors = new JSONArray();
             Inventory.addProblem(errors, "frames", "SVM frame counters", Commands.Status.UNSUPPORTED);
-            Inventory.addProblem(errors, "speed", "standalone vehicle speed API", Commands.Status.UNSUPPORTED);
             for (int i = 0; i < errors.length(); i++) stamp(errors.optJSONObject(i));
             files.append("errors.jsonl", errors);
             report.errorCount += errors.length();
@@ -160,6 +168,7 @@ public final class SessionService extends Service {
                 Math.max(0, (Debug.threadCpuTimeNanos() - cpuStart) / 1000000L), events.dropped());
         started = 0;
         state = "Session complete — " + reason.replace('_', ' ');
+        Log.i(TAG, "Diagnostic session completed: " + reason);
     }
 
     private String sample(SessionFiles files, JSONObject snapshot, CameraEvents events, boolean logs,
@@ -223,6 +232,10 @@ public final class SessionService extends Service {
                 if (!previous.equals(binder)) report.change(elapsed(), "media.camera registration", binder);
             }
 
+            VehicleReadings vehicle = VehicleReadings.read(true);
+            reason = SessionPolicy.stopReason(cancel || destroyed, elapsed(), files.used(),
+                    getFilesDir().getUsableSpace());
+            if (reason != null) return reason;
             JSONArray retained = new JSONArray();
             if (logs) {
                 Commands.Status status = events.status();
@@ -239,6 +252,12 @@ public final class SessionService extends Service {
                             "mediaCameraRegistration", binder, "cameraLogHints", retained.length(),
                             "availableStorageBytes", getFilesDir().getUsableSpace()),
                     Observations.Evidence.UNKNOWN, "metadata only", "OK"));
+            Inventory.put(row, "vehicleTelemetry", vehicle.toJson(started));
+            if (vehicle.speed != null) {
+                Inventory.put(row, "speedSource", "measured");
+                Inventory.put(row, "speedKmh", vehicle.speed);
+                report.speedSampleCount++;
+            }
             try {
                 files.append("errors.jsonl", errors);
                 files.append("camera-events.jsonl", retained);

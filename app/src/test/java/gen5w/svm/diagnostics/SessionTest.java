@@ -11,8 +11,11 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import org.json.JSONArray;
@@ -22,6 +25,45 @@ import org.junit.rules.TemporaryFolder;
 
 public class SessionTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test public void validatesTelemetryAndRequiresFreshParkConfirmation() throws Exception {
+        Map<String, String> values = new HashMap<>();
+        values.put("gear.park", "1");
+        values.put("moving", "0");
+        values.put("speed", "0.0");
+        values.put("steering.angle", "-3.5");
+        values.put("odometer", "1200");
+        VehicleReadings readings = new VehicleReadings(values, 1000, 1100, 5000);
+        assertTrue(readings.parked(2499));
+        assertFalse(readings.parked(2500));
+        assertEquals(5000, readings.toJson(900).getLong("wallTimeMs"));
+        assertEquals(200, readings.toJson(900).getLong("elapsedMs"));
+        assertEquals(-3.5, readings.toJson(900).getDouble("steering.angle"), 0);
+        assertEquals(1200, readings.toJson(900).getDouble("odometer"), 0);
+        assertEquals("stale", new VehicleReadings(values, 1000, 1700, 5000).status);
+        assertFalse(new VehicleReadings(values, 1000, 1700, 5000).parked(1700));
+        for (String speed : new String[]{"-", "NaN", "-3", "Infinity", "0x0p0", "0.0000000000000000000001", null}) {
+            values.put("speed", speed);
+            VehicleReadings unknown = new VehicleReadings(values, 1000, 1100, 5000);
+            assertFalse(unknown.parked(1100));
+            assertTrue(unknown.toJson(900).isNull("speed"));
+        }
+        values.put("speed", "3");
+        assertFalse(new VehicleReadings(values, 1000, 1100, 5000).parked(1100));
+        values.put("speed", "0");
+        values.put("moving", "1");
+        assertFalse(new VehicleReadings(values, 1000, 1100, 5000).parked(1100));
+        values.put("moving", "0");
+        values.remove("gear.park");
+        VehicleReadings partial = new VehicleReadings(values, 1000, 1100, 5000);
+        assertFalse(partial.parked(1100));
+        assertTrue(partial.toJson(900).isNull("gear.park"));
+        assertEquals(0.0, partial.toJson(900).getDouble("speed"), 0);
+        assertEquals("stale", new VehicleReadings(values, 1100, 1000, 5000).status);
+        VehicleReadings offline = new VehicleReadings(null, 1000, 1100, 5000);
+        assertEquals("unavailable", offline.status);
+        assertTrue(offline.toJson(900).isNull("gear.park"));
+    }
 
     @Test public void enforcesCancellationDurationAndSizeLimits() {
         long free = SessionPolicy.MIN_FREE_BYTES;
@@ -94,8 +136,11 @@ public class SessionTest {
         File fakeArchive = temporary.newFile();
         Files.write(fakeArchive.toPath(), "archive-body".getBytes("US-ASCII"));
         final AtomicLong time = new AtomicLong();
+        final AtomicBoolean parked = new AtomicBoolean(true);
         try (final ExportServer server = new ExportServer(InetAddress.getByName("127.0.0.1"),
-                fakeArchive, new ExportServer.Clock() {
+                fakeArchive, new ExportServer.Gate() {
+                    @Override public boolean allowsExport() { return parked.get(); }
+                }, new ExportServer.Clock() {
                     @Override public long now() { return time.get(); }
                 }, 15000)) {
             Thread worker = new Thread(new Runnable() {
@@ -114,6 +159,9 @@ public class SessionTest {
                 }
                 assertTrue(request(url, "POST", path).startsWith("HTTP/1.1 404"));
                 assertTrue(server.accepts(path));
+                parked.set(false);
+                assertFalse(server.accepts(path));
+                parked.set(true);
                 time.set(15000);
                 assertFalse(server.accepts(path));
             } finally {
@@ -121,6 +169,49 @@ public class SessionTest {
                 worker.join(3000);
                 assertFalse(worker.isAlive());
             }
+        }
+    }
+
+    @Test public void exportListenerStopsWhenParkIsLost() throws Exception {
+        File archive = temporary.newFile();
+        final AtomicBoolean parked = new AtomicBoolean(true);
+        try (final ExportServer server = new ExportServer(InetAddress.getByName("127.0.0.1"),
+                archive, new ExportServer.Gate() {
+                    @Override public boolean allowsExport() { return parked.get(); }
+                }, new ExportServer.Clock() {
+                    @Override public long now() { return System.nanoTime() / 1000000L; }
+                }, 15000)) {
+            Thread worker = new Thread(new Runnable() {
+                @Override public void run() { server.serve(); }
+            });
+            worker.setDaemon(true);
+            worker.start();
+            URL url = new URL(server.url());
+            assertTrue(request(url, "GET", url.getPath()).startsWith("HTTP/1.1 200"));
+            parked.set(false);
+            worker.join(3000);
+            assertFalse("Loss of Park must close the listener", worker.isAlive());
+            try {
+                request(url, "GET", url.getPath());
+                fail("The expired listener must refuse connections");
+            } catch (java.net.ConnectException expected) {
+                assertTrue(archive.isFile());
+            }
+        }
+    }
+
+    @Test public void exportBindFailureLeavesArchiveIntact() throws Exception {
+        File archive = temporary.newFile();
+        Files.write(archive.toPath(), new byte[]{42});
+        try {
+            new ExportServer(InetAddress.getByName("192.0.2.1"), archive, new ExportServer.Gate() {
+                @Override public boolean allowsExport() { return true; }
+            }, new ExportServer.Clock() {
+                @Override public long now() { return 0; }
+            }, 15000).close();
+            fail("Expected the non-local address to be rejected");
+        } catch (IOException expected) {
+            assertArrayEquals(new byte[]{42}, Files.readAllBytes(archive.toPath()));
         }
     }
 }

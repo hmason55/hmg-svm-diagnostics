@@ -23,19 +23,22 @@ final class ExportServer implements AutoCloseable {
     private static final long CLIENT_HEADER_MS = 3000;
 
     interface Clock { long now(); }
+    interface Gate { boolean allowsExport(); }
 
     private final ServerSocket listener;
     private final File archive;
     private final Clock clock;
+    private final Gate gate;
     private final Timer timer;
     private final long expires;
     private final String path;
     private Socket active;
     private boolean closed;
 
-    ExportServer(InetAddress address, File archive, Clock clock, long lifetimeMs) throws IOException {
+    ExportServer(InetAddress address, File archive, Gate gate, Clock clock, long lifetimeMs) throws IOException {
         this.archive = archive;
         this.clock = clock;
+        this.gate = gate;
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
         StringBuilder key = new StringBuilder(random.length * 2);
@@ -61,13 +64,13 @@ final class ExportServer implements AutoCloseable {
     }
 
     boolean accepts(String requestedPath) {
-        return clock.now() < expires && MessageDigest.isEqual(
+        return gate.allowsExport() && clock.now() < expires && MessageDigest.isEqual(
                 path.getBytes(SessionFiles.UTF8), requestedPath.getBytes(SessionFiles.UTF8));
     }
 
     void serve() {
         try {
-            while (!listener.isClosed() && clock.now() < expires) {
+            while (!listener.isClosed() && gate.allowsExport() && clock.now() < expires) {
                 Socket client;
                 try {
                     client = listener.accept();
@@ -113,7 +116,7 @@ final class ExportServer implements AutoCloseable {
         try {
             byte[] block = new byte[8192];
             int count;
-            while (clock.now() < expires && (count = input.read(block)) != -1) {
+            while (gate.allowsExport() && clock.now() < expires && (count = input.read(block)) != -1) {
                 output.write(block, 0, count);
             }
             output.flush();
