@@ -27,7 +27,7 @@ python -m tools.build_package app/build/outputs/apk/release/app-release.apk \
   --release --key "$keys/author.key"
 ```
 
-The builder checks the Android package, launcher, version, min and target API, ABI neutrality, bundled HMG-API client and KitKat v1 APK signature. On Linux, the builder packages the mod using the pinned SDK’s `mkmodpkg.sh`. On Windows, it assembles the same member layout using the SDK’s Java signer. Both paths verify the signed payload. The outputs are `dist/svm-diagnostics-<VERSION>.zip` and `dist/SHA256SUMS`. Add `--host-test` on Linux to exercise SDK install, plan and removal against a temporary head-unit directory. The host test uses the SDK engine and runs no Android Package Manager. The SDK 1.1.0 Windows host engine can fail during removal when replacing an existing generated state file.
+The builder checks the Android package, launcher, version, min and target API, ABI neutrality and KitKat v1 APK signature. On Linux, the builder packages the mod using the pinned SDK’s `mkmodpkg.sh`. On Windows, it assembles the same member layout using the SDK’s Java signer. Both paths verify the signed payload. The outputs are `dist/svm-diagnostics-<VERSION>.zip` and `dist/SHA256SUMS`. Add `--host-test` on Linux to exercise SDK install, plan and removal against a temporary head-unit directory. The host test uses the SDK engine and runs no Android Package Manager. The SDK 1.1.0 Windows host engine can fail during removal when replacing an existing generated state file.
 
 On a private repository, **Build signed HMG-API test artifact** can be dispatched on `main`. Store Base64-encoded copies of the persistent key files in `SVM_KEYSTORE_B64`, `SVM_AUTHOR_KEY_B64` and `SVM_AUTHOR_PUBLIC_KEY_B64`. Set `SVM_STORE_PASSWORD`, `SVM_KEY_ALIAS` and `SVM_KEY_PASSWORD` as repository secrets. Download the ZIP and checksum from the run artifact. Regular CI uses a throwaway author key and a debug APK for validation. It runs the pinned SDK checks directly because the upstream reusable workflow also emits a NEMESIS wrapper.
 
@@ -36,7 +36,7 @@ On a private repository, **Build signed HMG-API test artifact** can be dispatche
 1. Confirm the target firmware, standalone HMG-API installation and recovery path through the [vehicle validation prerequisites](VEHICLE-TEST.md). Verify the ZIP against `SHA256SUMS`.
 2. Copy the intact signed ZIP into `HMGAPI/updates/` on the USB stick. Open HMG-API and select **Check USB updates**.
 3. Select the mod. Review the untrusted-author warning and verify it is the expected signing identity. Stop if HMG-API reports a compatibility mismatch.
-4. Review **Apply changes**. Expect the diagnostic APK, launcher entry and five read-only vehicle readings. Apply while parked and restart only if requested. A catalogue entry is unnecessary.
+4. Review **Apply changes**. Expect the diagnostic APK and launcher entry. Apply while parked and restart only if requested. A catalogue entry is unnecessary.
 
 Same-key updates follow the same steps. Use the previous HMG-API author key and Android signing certificate and raise the version for each update. Export completed sessions before removing a prior package or changing signing identity. If a historical NEMESIS package for the same APK is still installed, record its identity and back up its sessions before migrating ownership.
 

@@ -15,9 +15,10 @@ class PackageTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 check_manifest(manifest(), invalid)
 
-    def test_non_observational_capabilities_are_rejected(self):
+    def test_additional_capabilities_are_rejected(self):
         for declaration in ({"hooks": {}}, {"network": {}}, {"services": []},
-                            {"vehicle": {"commands": ["guide_lines"]}}):
+                            {"vehicle": {"commands": ["guide_lines"]}},
+                            {"vehicle": {"read": ["speed", "gear.park", "moving", "steering.angle", "odometer"]}}):
             with self.subTest(declaration=declaration), self.assertRaises(ValueError):
                 check_manifest(json.dumps({**json.loads(manifest()), **declaration}), artifact_version())
 

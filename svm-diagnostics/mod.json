@@ -6,8 +6,7 @@
   "authors": ["hmason55"],
   "license": "AGPL-3.0-only",
   "repo": "https://github.com/hmason55/hmg-svm-diagnostics",
-  "description": "Experimental Gen5W SVM metadata and read-only vehicle diagnostics. Target firmware and vehicle compatibility are unverified.",
+  "description": "Experimental Gen5W SVM metadata diagnostics. Target firmware and vehicle compatibility are unverified.",
   "apps": [{"apk": "SvmDiagnostics.apk", "package": "gen5w.svm.diagnostics"}],
-  "provides": {"launcher": [{"package": "gen5w.svm.diagnostics", "class": ".MainActivity"}]},
-  "vehicle": {"read": ["speed", "gear.park", "moving", "steering.angle", "odometer"]}
+  "provides": {"launcher": [{"package": "gen5w.svm.diagnostics", "class": ".MainActivity"}]}
 }

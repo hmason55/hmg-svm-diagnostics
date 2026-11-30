@@ -20,7 +20,6 @@ final class SessionReport {
     final JSONObject eventCounts = new JSONObject();
     int acceptedEvents;
     int sampleCount;
-    int speedSampleCount;
     int errorCount;
 
     void change(long elapsed, String source, String value) {
@@ -43,8 +42,7 @@ final class SessionReport {
                 "cameraEventCount", acceptedEvents, "droppedCameraEvents", dropped,
                 "capabilityIssueCount", errorCount, "changes", changes, "eventSources", eventCounts,
                 "cameraPipelineStages", stages, "frameObservation", "unsupported",
-                "speedSource", speedSampleCount == 0 ? "unknown" : "measured",
-                "speedSampleCount", speedSampleCount, "physicalValidation", "unverified");
+                "speedSource", "unknown", "physicalValidation", "unverified");
         StringBuilder report = new StringBuilder("SVM Diagnostics — experimental\n\n");
         report.append(files.id).append("\nStarted: ").append(new Date(wallStarted))
                 .append(" (wall timestamp ").append(wallStarted).append(" ms)\n")
@@ -78,8 +76,8 @@ final class SessionReport {
         }
         report.append("Event categories and times are in camera-events.jsonl. Log hints cannot establish activity.\n")
                 .append("\nFrame counters: Unsupported on this build. Front, rear, left and right cameras: Unknown.\n")
-                .append("HMG-API speed readings: ").append(speedSampleCount).append('/').append(sampleCount)
-                .append(" samples. Use wallStartMs and sample times to align independent speed or phase annotations.\n\n")
+                .append("Speed: Unknown. Correlate wallStartMs and sample times with externally measured speed")
+                .append(" or phase annotations. No speed-correlated transitions were computed.\n\n")
                 .append("Pipeline evidence\n");
         for (String stage : STAGES) report.append(stage).append(": Unknown\n");
         report.append("\nCapability and permission issues");

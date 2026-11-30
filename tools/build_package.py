@@ -34,7 +34,7 @@ def check_manifest(text, version):
     data = json.loads(text)
     if (
         set(data) != {"id", "name", "version", "hmgapi", "authors", "license", "repo",
-                      "description", "apps", "provides", "vehicle"}
+                      "description", "apps", "provides"}
         or data["id"] != MOD_ID
         or not re.fullmatch(VERSION_PATTERN, version)
         or data["version"] != version
@@ -44,7 +44,6 @@ def check_manifest(text, version):
         or data["repo"] != "https://github.com/hmason55/hmg-svm-diagnostics"
         or data["apps"] != [{"apk": APK_MEMBER, "package": PACKAGE_ID}]
         or data["provides"] != {"launcher": [{"package": PACKAGE_ID, "class": ".MainActivity"}]}
-        or data["vehicle"] != {"read": ["speed", "gear.park", "moving", "steering.angle", "odometer"]}
     ):
         raise ValueError("Unexpected mod identity, version, launcher or capabilities")
 
@@ -71,9 +70,9 @@ def verify_apk(apk, version, release):
             raise ValueError("The API 19 installer must be ABI-neutral (no native libraries)")
         if archive.testzip() is not None:
             raise ValueError("APK CRC check failed")
-        if not any(b"Lhmgapi/client/HmgApi;\0" in archive.read(name)
+        if any(b"Lhmgapi/client/HmgApi;\0" in archive.read(name)
                    for name in names if re.fullmatch(r"classes\d*\.dex", name)):
-            raise ValueError("The APK does not contain the HMG-API client")
+            raise ValueError("Vehicle polling is deferred. The APK must exclude the HMG-API client")
     metadata = run_sdk("aapt", "dump", "badging", apk)
     version_code = sum(int(part) * 1000 ** (2 - index)
                        for index, part in enumerate(version.split(".")))
@@ -149,9 +148,8 @@ def host_test(archive, root):
     if not (mod_dir / "mod.json").is_file():
         raise ValueError("Engine did not stage the installed mod")
     plan = engine("plan")
-    if (f"{PACKAGE_ID} ({APK_MEMBER}) [{MOD_ID}]" not in plan
-            or f"reads speed, gear.park, moving, steering.angle, odometer [{MOD_ID}]" not in plan):
-        raise ValueError("Engine plan is missing the expected app or read-only telemetry")
+    if f"{PACKAGE_ID} ({APK_MEMBER}) [{MOD_ID}]" not in plan:
+        raise ValueError("Engine plan is missing the expected app")
     engine("remove", MOD_ID)
     if mod_dir.exists() or f"[{MOD_ID}]" in engine("plan"):
         raise ValueError("Engine retained the mod after removal")

@@ -3,12 +3,6 @@ plugins { id 'com.android.application' }
 def releaseKeys = ['SVM_KEYSTORE', 'SVM_STORE_PASSWORD', 'SVM_KEY_ALIAS', 'SVM_KEY_PASSWORD']
 def signingReady = releaseKeys.every { System.getenv(it) }
 def releaseVersion = rootProject.file('VERSION').text.trim()
-def sdkPin = new groovy.json.JsonSlurper().parse(rootProject.file('hmgapi-sdk.json'))
-def hmgClient = rootProject.file(".hmgapi-sdk/${sdkPin.sha256}/lib/hmgapi-client.jar")
-
-if (!hmgClient.isFile()) {
-    throw new GradleException('Run python tools/fetch_hmgapi_sdk.py before building.')
-}
 
 android {
     namespace 'gen5w.svm.diagnostics'
@@ -50,7 +44,6 @@ gradle.taskGraph.whenReady { graph ->
 }
 
 dependencies {
-    implementation files(hmgClient)
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

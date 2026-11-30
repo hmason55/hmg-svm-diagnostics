@@ -52,8 +52,7 @@ final class FeedbackPages {
                 "SVM pipeline  Unknown  ·  frame observer unsupported"
                 + "\nFront / rear / left / right  Unknown"
                 + "\nStandard camera Binder registration  " + registration
-                + "\nLatest sampled speed  " + (sample.isNull("speedKmh") ? "Unknown"
-                        : sample.optString("speedKmh") + " km/h (HMG-API)") + "  ·  log hints  "
+                + "\nSpeed  Unknown  ·  log hints  "
                 + (completed ? String.valueOf(summary.optInt("cameraEventCount"))
                         + " retained / " + summary.optInt("droppedCameraEvents") + " dropped"
                         : values.has("cameraLogHints") ? values.optInt("cameraLogHints") + " in latest sample"
